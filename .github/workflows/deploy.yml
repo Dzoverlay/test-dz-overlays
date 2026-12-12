@@ -1,0 +1,147 @@
+name: DZOverlay - Build cPanel Packages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'DZOverlay-Stability-Patch.zip'
+  workflow_dispatch:
+
+# Package the uploaded archive, without committing extracted files or
+# publishing the website before the owner tests the packages.
+permissions:
+  contents: read
+
+concurrency:
+  group: dzoverlay-cpanel-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SOURCE_ZIP: DZOverlay-Stability-Patch.zip
+      SOURCE_DIR: ${{ runner.temp }}/dzoverlay-src
+      OUTPUT_DIR: ${{ runner.temp }}/dzoverlay-cpanel
+      VITE_BRIDGE_URL: ${{ vars.VITE_BRIDGE_URL }}
+      VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
+      VITE_TTS_URL: ${{ vars.VITE_TTS_URL }}
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate and extract source ZIP
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, stat, zipfile
+          from pathlib import Path, PurePosixPath
+
+          archive = Path(os.environ['SOURCE_ZIP'])
+          destination = Path(os.environ['SOURCE_DIR'])
+          if not archive.is_file():
+              raise SystemExit(f'Upload {archive.name} to the repository root first.')
+          destination.mkdir(parents=True, exist_ok=False)
+          with zipfile.ZipFile(archive) as z:
+              seen = set()
+              if sum(i.file_size for i in z.infolist()) > 250 * 1024 * 1024:
+                  raise SystemExit('Source ZIP exceeds unpacked size limit.')
+              for info in z.infolist():
+                  p = PurePosixPath(info.filename)
+                  mode = info.external_attr >> 16
+                  if (p.is_absolute() or '..' in p.parts or '\\' in info.filename
+                      or str(p) in seen or stat.S_ISLNK(mode)):
+                      raise SystemExit(f'Unsafe or duplicate ZIP entry: {info.filename}')
+                  seen.add(str(p))
+                  if any(part in {'.git', 'node_modules', 'dist', '.test-build'} for part in p.parts):
+                      raise SystemExit(f'Unexpected generated directory: {info.filename}')
+                  if not info.is_dir() and p.name.startswith('.env') and p.name != '.env.example':
+                      raise SystemExit('Do not upload .env files or secrets.')
+              required = {
+                  'package.json', 'package-lock.json',
+                  'local-bridge/package.json', 'local-bridge/package-lock.json',
+                  'local-bridge/app.js', 'local-bridge/index.js',
+                  'server/package.json', 'server/package-lock.json',
+              }
+              if not required.issubset(seen):
+                  raise SystemExit(f'Missing source files: {required - seen}')
+              z.extractall(destination)
+          print('Validated project:', destination)
+          PY
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install locked dependencies
+        working-directory: ${{ env.SOURCE_DIR }}
+        run: |
+          set -euo pipefail
+          npm ci
+          npm ci --prefix local-bridge
+          npm ci --prefix server
+
+      - name: Run all automated tests
+        working-directory: ${{ env.SOURCE_DIR }}
+        run: npm run test:all
+
+      - name: Build website
+        working-directory: ${{ env.SOURCE_DIR }}
+        run: npm run build
+
+      - name: Create and verify cPanel ZIP packages
+        working-directory: ${{ env.SOURCE_DIR }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, zipfile
+          from pathlib import Path
+
+          out = Path(os.environ['OUTPUT_DIR'])
+          out.mkdir(parents=True, exist_ok=False)
+          blocked = {'node_modules', '.git', 'dist', '.test-build', 'tmp', '.tmp', '__pycache__'}
+
+          def make_zip(dest, root, required):
+              with zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+                  for p in sorted(root.rglob('*')):
+                      rel = p.relative_to(root)
+                      if not p.is_file() or any(part in blocked for part in rel.parts):
+                          continue
+                      if p.name.startswith('.env') and p.name != '.env.example':
+                          continue
+                      if p.name.endswith(('.log', '.tsbuildinfo', '.zip')):
+                          continue
+                      if p.is_symlink():
+                          raise SystemExit(f'Unexpected symlink: {p}')
+                      z.write(p, rel.as_posix())
+              with zipfile.ZipFile(dest) as z:
+                  if z.testzip() is not None or not required.issubset(z.namelist()):
+                      raise SystemExit(f'Invalid package: {dest.name}')
+              print(f'{dest.name}: {dest.stat().st_size} bytes')
+
+          # Both archives contain files at their root, not an extra folder.
+          make_zip(out / 'DZOverlay-cpanel.zip', Path('dist'), {'index.html'})
+          make_zip(out / 'DZOverlay-bridge-cpanel.zip', Path('local-bridge'),
+                   {'app.js', 'index.js', 'package.json', 'package-lock.json', 'lib/bridge.js'})
+          with (out / 'SHA256SUMS.txt').open('w', encoding='utf-8') as sums:
+              for p in sorted(out.glob('*.zip')):
+                  sums.write(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n')
+          PY
+
+      - name: Upload cPanel packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: DZOverlay-CPANEL
+          path: ${{ env.OUTPUT_DIR }}/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
