@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'DZOverlay-Stability-Patch.zip'
+      - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
 # Package the uploaded archive, without committing extracted files or
@@ -22,8 +23,6 @@ jobs:
     timeout-minutes: 20
     env:
       SOURCE_ZIP: DZOverlay-Stability-Patch.zip
-      SOURCE_DIR: ${{ runner.temp }}/dzoverlay-src
-      OUTPUT_DIR: ${{ runner.temp }}/dzoverlay-cpanel
       VITE_BRIDGE_URL: ${{ vars.VITE_BRIDGE_URL }}
       VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
       VITE_TTS_URL: ${{ vars.VITE_TTS_URL }}
@@ -37,6 +36,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Prepare build directories
+        run: |
+          set -euo pipefail
+          echo "SOURCE_DIR=$RUNNER_TEMP/dzoverlay-src" >> "$GITHUB_ENV"
+          echo "OUTPUT_DIR=$RUNNER_TEMP/dzoverlay-cpanel" >> "$GITHUB_ENV"
 
       - name: Validate and extract source ZIP
         run: |
