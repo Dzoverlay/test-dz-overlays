@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'DZOverlay-V6.1-Source.zip'
+      - '*.zip'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
@@ -25,7 +25,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      SOURCE_ZIP: DZOverlay-V6.1-Source.zip
       VITE_BRIDGE_URL: ${{ vars.VITE_BRIDGE_URL || 'https://dzoverly.online/widget' }}
       VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
       VITE_TTS_URL: ${{ vars.VITE_TTS_URL }}
@@ -39,6 +38,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Prepare build directories
         run: |
@@ -53,10 +53,29 @@ jobs:
           import os, stat, zipfile
           from pathlib import Path, PurePosixPath
 
-          archive = Path(os.environ['SOURCE_ZIP'])
+          # Accept ANY zip update uploaded to the repository root,
+          # whatever its name. Pick the most recently committed zip;
+          # ties break by version numbers in the name, then size.
+          import re, subprocess
+          def committed_at(q):
+              out = subprocess.run(
+                  ['git', 'log', '-1', '--format=%ct', '--', q.name],
+                  capture_output=True, text=True,
+              ).stdout.strip()
+              return int(out) if out.isdigit() else 0
+          candidates = sorted(
+              Path('.').glob('*.zip'),
+              key=lambda q: (
+                  committed_at(q),
+                  [int(n) for n in re.findall(r'\d+', q.name)] or [0],
+                  q.stat().st_size,
+              ),
+          )
+          if not candidates:
+              raise SystemExit('Upload a zip file to the repository root first.')
+          archive = candidates[-1]
+          print('Using source archive:', archive.name)
           destination = Path(os.environ['SOURCE_DIR'])
-          if not archive.is_file():
-              raise SystemExit(f'Upload {archive.name} to the repository root first.')
           destination.mkdir(parents=True, exist_ok=False)
           with zipfile.ZipFile(archive) as z:
               seen = set()
