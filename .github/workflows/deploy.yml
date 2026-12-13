@@ -1,17 +1,20 @@
-name: DZOverlay - Build cPanel Packages
+name: DZOverlay - Preview on GitHub Pages + Build cPanel Packages
 
 on:
   push:
     branches: [main]
     paths:
-      - 'DZOverlay-Stability-Patch.zip'
+      - 'DZOverlay-V6.1-Source.zip'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
-# Package the uploaded archive, without committing extracted files or
-# publishing the website before the owner tests the packages.
+# Build the uploaded archive, publish a preview on GitHub Pages so the
+# owner can inspect the site, and keep the cPanel packages as artifacts.
+# This does not touch cPanel or the live dzoverly.online site.
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 concurrency:
   group: dzoverlay-cpanel-build
@@ -22,8 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      SOURCE_ZIP: DZOverlay-Stability-Patch.zip
-      VITE_BRIDGE_URL: ${{ vars.VITE_BRIDGE_URL }}
+      SOURCE_ZIP: DZOverlay-V6.1-Source.zip
+      VITE_BRIDGE_URL: ${{ vars.VITE_BRIDGE_URL || 'https://dzoverly.online/widget' }}
       VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
       VITE_TTS_URL: ${{ vars.VITE_TTS_URL }}
 
@@ -113,13 +116,15 @@ jobs:
 
           out = Path(os.environ['OUTPUT_DIR'])
           out.mkdir(parents=True, exist_ok=False)
-          blocked = {'node_modules', '.git', 'dist', '.test-build', 'tmp', '.tmp', '__pycache__'}
+          blocked = {'node_modules', '.git', 'dist', '.test-build', 'tmp', '.tmp', '__pycache__', '.venv', 'models', 'references'}
 
           def make_zip(dest, root, required):
               with zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
                   for p in sorted(root.rglob('*')):
                       rel = p.relative_to(root)
                       if not p.is_file() or any(part in blocked for part in rel.parts):
+                          continue
+                      if p.name in {'voices.json', 'token'}:
                           continue
                       if p.name.startswith('.env') and p.name != '.env.example':
                           continue
@@ -150,3 +155,22 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload preview artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ env.SOURCE_DIR }}/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy preview to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
